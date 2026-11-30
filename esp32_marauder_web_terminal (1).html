@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-black text-slate-100">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 Marauder Terminal</title>
+  
+  <!-- Typography Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;700&family=Orbitron:wght@500;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            mono: ['"Share Tech Mono"', '"Fira Code"', 'monospace'],
+            cyber: ['"Orbitron"', 'sans-serif'],
+          },
+          colors: {
+            cyber: {
+              green: '#00ff66',
+              red: '#ff0055',
+              cyan: '#00f3ff',
+              yellow: '#ffcc00',
+              dark: '#0a0d14',
+              card: '#121722',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* CRT Retro Scanline Overlay */
+    .crt-overlay {
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%, 
+        rgba(0, 0, 0, 0.3) 50%
+      ), linear-gradient(
+        90deg,
+        rgba(255, 0, 0, 0.03),
+        rgba(0, 255, 0, 0.01),
+        rgba(0, 0, 255, 0.03)
+      );
+      background-size: 100% 3px, 6px 100%;
+      pointer-events: none;
+    }
+
+    /* Terminal Glowing Visual Filters */
+    .text-glow-green {
+      text-shadow: 0 0 8px rgba(0, 255, 102, 0.8), 0 0 16px rgba(0, 255, 102, 0.4);
+    }
+    
+    .text-glow-red {
+      text-shadow: 0 0 8px rgba(255, 0, 85, 0.9), 0 0 18px rgba(255, 0, 85, 0.5);
+    }
+
+    .border-glow-green {
+      box-shadow: 0 0 14px rgba(0, 255, 102, 0.4), inset 0 0 12px rgba(0, 255, 102, 0.1);
+    }
+
+    .border-glow-red {
+      box-shadow: 0 0 16px rgba(255, 0, 85, 0.5), inset 0 0 15px rgba(255, 0, 85, 0.15);
+    }
+
+    .border-glow-cyan {
+      box-shadow: 0 0 12px rgba(0, 243, 255, 0.4), inset 0 0 10px rgba(0, 243, 255, 0.1);
+    }
+
+    /* Custom Cyber Scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0a0d14;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #00ff66;
+      border-radius: 2px;
+      box-shadow: 0 0 6px #00ff66;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #00f3ff;
+    }
+
+    /* Connection Flashing Animations */
+    @keyframes flashOffline {
+      0%, 100% { opacity: 1; filter: drop-shadow(0 0 18px #ff0055); }
+      50% { opacity: 0.25; filter: drop-shadow(0 0 2px #ff0055); }
+    }
+
+    @keyframes flashOnline {
+      0%, 100% { opacity: 1; filter: drop-shadow(0 0 22px #00ff66); }
+      50% { opacity: 0.2; filter: drop-shadow(0 0 3px #00ff66); }
+    }
+
+    .flash-offline-text {
+      animation: flashOffline 1.1s infinite ease-in-out;
+    }
+
+    .flash-online-text {
+      animation: flashOnline 0.35s infinite ease-in-out;
+    }
+
+    /* Active Blinking Terminal Block Caret (█) */
+    .terminal-caret {
+      display: inline-block;
+      width: 9px;
+      height: 1.1em;
+      background-color: #00ff66;
+      box-shadow: 0 0 8px #00ff66;
+      vertical-align: middle;
+      margin-left: 2px;
+      animation: blinkCaret 0.8s infinite;
+    }
+
+    @keyframes blinkCaret {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    /* Background Cyber Grid Pattern */
+    .bg-grid-pattern {
+      background-image: linear-gradient(to right, rgba(0, 255, 102, 0.05) 1px, transparent 1px),
+                        linear-gradient(to bottom, rgba(0, 255, 102, 0.05) 1px, transparent 1px);
+      background-size: 30px 30px;
+    }
+
+    /* Tech Cut Buttons */
+    .cyber-btn {
+      position: relative;
+      clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+      transition: all 0.2s ease;
+    }
+
+    .cyber-btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .cyber-btn:active {
+      transform: translateY(1px);
+    }
+  </style>
+</head>
+<body class="h-full overflow-x-hidden select-none bg-black text-slate-100 font-mono relative">
+
+  <!-- Matrix Dual-Color Binary Rain Canvas -->
+  <canvas id="matrix-canvas" class="fixed inset-0 z-0 pointer-events-none opacity-40"></canvas>
+
+  <!-- CRT Visual Overlay Layer -->
+  <div class="crt-overlay fixed inset-0 z-10"></div>
+
+  <!-- Offline / Connection Overlay Modal -->
+  <div id="connect-modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md transition-opacity duration-[2000ms]">
+    <div class="relative w-full max-w-lg bg-cyber-dark/95 border-2 border-cyber-red border-glow-red rounded-lg p-6 md:p-8 text-center bg-grid-pattern shadow-2xl">
+      
+      <!-- Top Decorative Tech Header -->
+      <div class="absolute -top-3 left-1/2 -translate-x-1/2 px-4 bg-black border border-cyber-red text-cyber-red text-[11px] tracking-widest font-cyber uppercase">
+        SERIAL INTERFACE PORTAL
+      </div>
+
+      <!-- Heading Banner -->
+      <div id="modal-heading-container" class="my-6">
+        <h1 id="modal-heading" class="text-3xl md:text-5xl font-extrabold font-cyber tracking-wider text-cyber-red text-glow-red flash-offline-text">
+          DEVICE OFFLINE
+        </h1>
+        <p id="modal-subtext" class="text-xs md:text-sm text-slate-400 mt-2 tracking-widest uppercase">
+          ESP32 HARDWARE LINK NOT DETECTED
+        </p>
+      </div>
+
+      <!-- Controls Container -->
+      <div class="mt-6 space-y-4">
+        <!-- Baud Rate Selector -->
+        <div class="flex items-center justify-center space-x-2 text-xs">
+          <label for="baudSelect" class="text-slate-400">BAUD RATE:</label>
+          <select id="baudSelect" class="bg-black border border-cyber-red/60 text-cyber-green px-3 py-1.5 rounded focus:outline-none focus:border-cyber-green text-xs font-mono">
+            <option value="115200" selected>115200 (Standard)</option>
+            <option value="9600">9600</option>
+            <option value="57600">57600</option>
+            <option value="230400">230400</option>
+            <option value="460800">460800</option>
+            <option value="921600">921600</option>
+          </select>
+        </div>
+
+        <!-- Primary Connection Trigger Button -->
+        <button id="connectBtn" onclick="connectSerial()" class="cyber-btn w-full py-3.5 px-6 bg-cyber-red hover:bg-red-600 text-white font-cyber font-bold tracking-widest uppercase shadow-lg shadow-cyber-red/30 flex items-center justify-center space-x-2 border border-red-400">
+          <svg class="w-5 h-5 text-white animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+          <span>CONNECT ESP32</span>
+        </button>
+
+        <!-- Preview / Offline Simulator Mode -->
+        <button onclick="startSimulatorMode()" class="w-full text-xs text-slate-400 hover:text-cyber-cyan transition-colors underline tracking-wider">
+          Launch Virtual Cyber Terminal Simulator (Preview Mode)
+        </button>
+      </div>
+
+      <!-- Subtitle Note -->
+      <div class="mt-6 pt-3 border-t border-slate-800/80 text-[10px] text-slate-500 font-mono">
+        Requires Web Serial supported browser (Chrome, Edge, Opera) over HTTPS / Localhost.
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Terminal Application Layout -->
+  <div class="relative z-20 min-h-screen flex flex-col p-2 md:p-6 max-w-7xl mx-auto space-y-4">
+    
+    <!-- Top System Header Bar -->
+    <header class="bg-cyber-card/90 border border-cyber-green/40 border-glow-green rounded-lg p-3 md:p-4 backdrop-blur-md flex flex-col md:flex-row items-center justify-between gap-3">
+      
+      <!-- App Title -->
+      <div class="flex items-center space-x-3 text-left w-full md:w-auto">
+        <div class="w-3 h-10 bg-cyber-green rounded-sm shadow-[0_0_12px_#00ff66]"></div>
+        <div>
+          <h1 class="text-xl md:text-2xl font-cyber font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-cyber-green via-cyber-cyan to-white">
+            ESP32 MARAUDER TERMINAL
+          </h1>
+          <div class="text-[11px] font-mono text-slate-400">WEB SERIAL SYSTEM INTERFACE</div>
+        </div>
+      </div>
+
+      <!-- Real-time Diagnostics -->
+      <div class="flex flex-wrap items-center justify-between md:justify-end w-full md:w-auto gap-3 text-xs">
+        <!-- Connection Status Pill -->
+        <div class="flex items-center space-x-2 bg-black/70 border border-slate-800 px-3 py-1.5 rounded-full">
+          <span id="status-led" class="w-2.5 h-2.5 rounded-full bg-cyber-red shadow-[0_0_8px_#ff0055]"></span>
+          <span id="status-text" class="text-cyber-red font-bold font-cyber uppercase tracking-wider text-[10px]">DISCONNECTED</span>
+        </div>
+
+        <!-- RX/TX Telemetry LEDs -->
+        <div class="flex items-center space-x-3 bg-black/70 border border-slate-800 px-3 py-1.5 rounded text-[10px]">
+          <div class="flex items-center space-x-1">
+            <span id="rx-led" class="w-2 h-2 rounded-full bg-slate-700"></span>
+            <span class="text-slate-400">RX</span>
+          </div>
+          <div class="flex items-center space-x-1">
+            <span id="tx-led" class="w-2 h-2 rounded-full bg-slate-700"></span>
+            <span class="text-slate-400">TX</span>
+          </div>
+        </div>
+
+        <!-- Connection Toggle Button -->
+        <button id="toggleConnBtn" onclick="disconnectOrOpenModal()" class="cyber-btn bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 px-3 py-1.5 rounded text-xs flex items-center space-x-1">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"/>
+          </svg>
+          <span id="toggleConnBtnText">CONNECT</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Quick Command Macros Bar -->
+    <div class="bg-cyber-card/80 border border-slate-800 rounded-lg p-2 flex items-center space-x-2 overflow-x-auto text-xs">
+      <span class="text-cyber-cyan font-bold px-2 py-1 text-[10px] tracking-wider uppercase font-cyber whitespace-nowrap">
+        QUICK COMMANDS:
+      </span>
+      <button onclick="executeQuickCmd('scanap')" class="px-2.5 py-1 bg-black/60 border border-cyber-green/40 hover:border-cyber-green text-cyber-green hover:bg-cyber-green/10 rounded whitespace-nowrap transition-colors">scanap</button>
+      <button onclick="executeQuickCmd('stopscan')" class="px-2.5 py-1 bg-black/60 border border-cyber-red/40 hover:border-cyber-red text-cyber-red hover:bg-cyber-red/10 rounded whitespace-nowrap transition-colors">stopscan</button>
+      <button onclick="executeQuickCmd('list -a')" class="px-2.5 py-1 bg-black/60 border border-cyber-cyan/40 hover:border-cyber-cyan text-cyber-cyan hover:bg-cyber-cyan/10 rounded whitespace-nowrap transition-colors">list -a</button>
+      <button onclick="executeQuickCmd('attack -t deauth')" class="px-2.5 py-1 bg-black/60 border border-cyber-red/40 hover:border-cyber-red text-cyber-red hover:bg-cyber-red/10 rounded whitespace-nowrap transition-colors">attack -t deauth</button>
+      <button onclick="executeQuickCmd('blespam -t all')" class="px-2.5 py-1 bg-black/60 border border-cyber-yellow/40 hover:border-cyber-yellow text-cyber-yellow hover:bg-cyber-yellow/10 rounded whitespace-nowrap transition-colors">blespam -t all</button>
+      <button onclick="executeQuickCmd('evilportal -c start')" class="px-2.5 py-1 bg-black/60 border border-purple-500/40 hover:border-purple-400 text-purple-400 hover:bg-purple-500/10 rounded whitespace-nowrap transition-colors">evilportal -c start</button>
+      <button onclick="executeQuickCmd('help')" class="px-2.5 py-1 bg-black/60 border border-slate-700 hover:border-slate-500 text-slate-300 rounded whitespace-nowrap transition-colors">help</button>
+      <button onclick="executeQuickCmd('reboot')" class="px-2.5 py-1 bg-black/60 border border-red-700 hover:border-red-500 text-red-400 rounded whitespace-nowrap transition-colors">reboot</button>
+    </div>
+
+    <!-- Main Content Area: Terminal Screen + Command Reference -->
+    <div class="grid grid-cols-1 lg:grid-cols-4 gap-4 flex-1">
+      
+      <!-- Primary Terminal Viewport -->
+      <div class="lg:col-span-3 flex flex-col space-y-2">
+        
+        <!-- Terminal Container -->
+        <div class="bg-black/90 border-2 border-cyber-green/60 border-glow-green rounded-lg flex flex-col h-[520px] shadow-2xl relative overflow-hidden">
+          
+          <!-- Control Bar -->
+          <div class="bg-slate-900/90 border-b border-cyber-green/30 px-4 py-2 flex items-center justify-between text-xs">
+            <div class="flex items-center space-x-2">
+              <div class="w-3 h-3 rounded-full bg-red-500/80"></div>
+              <div class="w-3 h-3 rounded-full bg-yellow-500/80"></div>
+              <div class="w-3 h-3 rounded-full bg-green-500/80"></div>
+              <span class="text-cyber-green font-cyber font-bold ml-2">marauder_cli</span>
+            </div>
+
+            <div class="flex items-center space-x-3 text-slate-400">
+              <label class="flex items-center space-x-1 cursor-pointer hover:text-slate-200">
+                <input type="checkbox" id="autoscroll-chk" checked class="accent-cyber-green">
+                <span class="text-[11px]">AUTO-SCROLL</span>
+              </label>
+              <label class="flex items-center space-x-1 cursor-pointer hover:text-slate-200">
+                <input type="checkbox" id="timestamps-chk" class="accent-cyber-green">
+                <span class="text-[11px]">TIMESTAMPS</span>
+              </label>
+              <button onclick="clearTerminal()" class="hover:text-cyber-red transition-colors" title="Clear Screen">
+                [CLEAR]
+              </button>
+              <button onclick="downloadTerminalLog()" class="hover:text-cyber-cyan transition-colors" title="Export Output Log">
+                [EXPORT]
+              </button>
+            </div>
+          </div>
+
+          <!-- Terminal Log Container -->
+          <div id="terminal" class="flex-1 p-4 overflow-y-auto text-cyber-green font-mono text-sm leading-relaxed whitespace-pre-wrap break-all selection:bg-cyber-green selection:text-black">Waiting for hardware connection... Click "CONNECT ESP32" or launch Simulator.</div>
+
+          <!-- Command Prompt Input Line -->
+          <div class="relative bg-slate-950 border-t border-cyber-green/40 p-2.5">
+            
+            <!-- Autocomplete Suggestions Panel -->
+            <div id="suggestions" class="hidden absolute bottom-full left-0 right-0 max-h-48 overflow-y-auto bg-slate-900 border-2 border-cyber-cyan border-glow-cyan rounded-t-md shadow-2xl z-30">
+            </div>
+
+            <!-- Interactive Command Bar -->
+            <div class="flex items-center space-x-2">
+              <span class="text-cyber-cyan font-bold font-cyber text-sm tracking-widest pl-1">marauder#</span>
+              
+              <!-- Input Wrapper with Blinking Cursor Effect -->
+              <div class="relative flex-1 flex items-center">
+                <input 
+                  type="text" 
+                  id="commandInput" 
+                  class="w-full bg-transparent text-white font-mono text-sm focus:outline-none caret-cyber-green" 
+                  placeholder="Type a command..." 
+                  oninput="handleInputSuggestions()" 
+                  onkeydown="handleKeyDown(event)"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <span class="terminal-caret" id="active-cursor"></span>
+              </div>
+
+              <!-- Send Action Button -->
+              <button onclick="sendCommand()" class="cyber-btn bg-cyber-green hover:bg-emerald-400 text-black font-cyber font-bold text-xs px-4 py-2 rounded border border-green-300 shadow-[0_0_10px_#00ff66]">
+                SEND
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Right Sidebar: Quick Reference Panel -->
+      <div class="bg-cyber-card/80 border border-slate-800 rounded-lg p-4 flex flex-col space-y-4 text-xs">
+        <h2 class="text-sm font-cyber font-bold text-cyber-cyan border-b border-slate-800 pb-2 flex items-center justify-between">
+          <span>COMMAND INDEX</span>
+          <span class="text-[10px] text-slate-500 font-mono">MARAUDER</span>
+        </h2>
+
+        <div class="space-y-3 overflow-y-auto max-h-[440px] pr-1">
+          <!-- Scanning Section -->
+          <div>
+            <div class="text-cyber-green font-bold text-[11px] mb-1">=== SCANNING & RECON ===</div>
+            <ul class="space-y-1 text-slate-300 pl-2 border-l border-cyber-green/30">
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('scanap')"><code class="text-cyber-green">scanap</code> - Scan Access Points</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('sniffraw')"><code class="text-cyber-green">sniffraw</code> - Raw Packet Sniffer</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('stopscan')"><code class="text-cyber-red">stopscan</code> - Stop current scan</li>
+            </ul>
+          </div>
+
+          <!-- Target Management -->
+          <div>
+            <div class="text-cyber-cyan font-bold text-[11px] mb-1">=== TARGET SELECTION ===</div>
+            <ul class="space-y-1 text-slate-300 pl-2 border-l border-cyber-cyan/30">
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('list -a')"><code class="text-cyber-cyan">list -a</code> - List scanned APs</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('select -a')"><code class="text-cyber-cyan">select -a</code> - Select AP target</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('select -s')"><code class="text-cyber-cyan">select -s</code> - Select Station target</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('clearlist -a')"><code class="text-cyber-cyan">clearlist -a</code> - Clear AP list</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('save -a 0')"><code class="text-cyber-cyan">save -a 0</code> - Save selected AP</li>
+            </ul>
+          </div>
+
+          <!-- Attack Functions -->
+          <div>
+            <div class="text-cyber-red font-bold text-[11px] mb-1">=== ATTACK MODULES ===</div>
+            <ul class="space-y-1 text-slate-300 pl-2 border-l border-cyber-red/30">
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('attack -t deauth')"><code class="text-cyber-red">attack -t deauth</code> - Deauth Attack</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('blespam -t all')"><code class="text-cyber-yellow">blespam -t all</code> - BLE Spam</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('evilportal -c start')"><code class="text-purple-400">evilportal -c start</code> - Start Evil Portal</li>
+            </ul>
+          </div>
+
+          <!-- System Commands -->
+          <div>
+            <div class="text-slate-400 font-bold text-[11px] mb-1">=== SYSTEM & STORAGE ===</div>
+            <ul class="space-y-1 text-slate-300 pl-2 border-l border-slate-700">
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('help')"><code class="text-slate-300">help</code> - Show commands</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('ls /')"><code class="text-slate-300">ls /</code> - List SD files</li>
+              <li class="hover:text-white cursor-pointer" onclick="selectCommand('reboot')"><code class="text-red-400">reboot</code> - Restart device</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="pt-2 border-t border-slate-800 text-[10px] text-slate-500 text-center">
+          Use <kbd class="px-1 py-0.5 bg-black border border-slate-700 rounded text-slate-300">Tab</kbd> or <kbd class="px-1 py-0.5 bg-black border border-slate-700 rounded text-slate-300">↑</kbd><kbd class="px-1 py-0.5 bg-black border border-slate-700 rounded text-slate-300">↓</kbd> for Autocomplete.
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Footer -->
+    <footer class="text-center text-[11px] text-slate-600 py-2 border-t border-slate-900 flex justify-between items-center">
+      <div>ESP32 MARAUDER WEB SERIAL TERMINAL</div>
+      <div class="text-cyber-green font-mono">STATUS: OPERATIONAL</div>
+    </footer>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none"></div>
+
+  <script>
+    /* ===================================================================
+       1. MATRIX DUAL-COLOR BINARY RAIN ENGINE
+       =================================================================== */
+    const canvas = document.getElementById('matrix-canvas');
+    const ctx = canvas.getContext('2d');
+
+    let width = canvas.width = window.innerWidth;
+    let height = canvas.height = window.innerHeight;
+
+    window.addEventListener('resize', () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      initColumns();
+    });
+
+    const fontSize = 14;
+    let columns = Math.floor(width / fontSize);
+    let drops = [];
+    let streamColors = [];
+
+    function initColumns() {
+      columns = Math.floor(width / fontSize);
+      drops = [];
+      streamColors = [];
+      for (let i = 0; i < columns; i++) {
+        drops[i] = Math.random() * -100;
+        // Dual-color rain streams: Neon Green (#00ff66) and Glowing Red (#ff0055)
+        streamColors[i] = Math.random() > 0.35 ? '#00ff66' : '#ff0055';
+      }
+    }
+    initColumns();
+
+    const binaryChars = '01';
+
+    function drawMatrix() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.font = `${fontSize}px 'Share Tech Mono', monospace`;
+
+      for (let i = 0; i < drops.length; i++) {
+        const text = binaryChars.charAt(Math.floor(Math.random() * binaryChars.length));
+        
+        if (Math.random() > 0.94) {
+          ctx.fillStyle = '#ffffff';
+        } else {
+          ctx.fillStyle = streamColors[i];
+        }
+
+        const x = i * fontSize;
+        const y = drops[i] * fontSize;
+
+        ctx.fillText(text, x, y);
+
+        if (y > height && Math.random() > 0.975) {
+          drops[i] = 0;
+          streamColors[i] = Math.random() > 0.35 ? '#00ff66' : '#ff0055';
+        }
+
+        drops[i]++;
+      }
+
+      requestAnimationFrame(drawMatrix);
+    }
+    drawMatrix();
+
+    /* ===================================================================
+       2. WEB AUDIO SYNTHESIZER
+       =================================================================== */
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null;
+
+    function playCyberSound(type) {
+      try {
+        if (!audioCtx) audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        const now = audioCtx.currentTime;
+
+        if (type === 'click') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(800, now);
+          osc.frequency.exponentialRampToValueAtTime(400, now + 0.04);
+          gain.gain.setValueAtTime(0.06, now);
+          gain.gain.linearRampToValueAtTime(0.01, now + 0.04);
+          osc.start(now);
+          osc.stop(now + 0.04);
+        } else if (type === 'connect') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(300, now);
+          osc.frequency.exponentialRampToValueAtTime(1100, now + 0.28);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.linearRampToValueAtTime(0.01, now + 0.3);
+          osc.start(now);
+          osc.stop(now + 0.3);
+        } else if (type === 'error') {
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(160, now);
+          osc.frequency.setValueAtTime(100, now + 0.1);
+          gain.gain.setValueAtTime(0.12, now);
+          gain.gain.linearRampToValueAtTime(0.01, now + 0.2);
+          osc.start(now);
+          osc.stop(now + 0.2);
+        }
+      } catch (e) {
+        // Audio fallback
+      }
+    }
+
+    /* ===================================================================
+       3. COMMAND DICTIONARY & AUTOCOMPLETE LOGIC
+       =================================================================== */
+    const commandList = [
+      "help",
+      "scanap",
+      "stopscan",
+      "list -a",
+      "save -a 0",
+      "evilportal -c start",
+      "clearlist -a",
+      "attack -t deauth",
+      "blespam -t all",
+      "sniffraw",
+      "select -a",
+      "evilportal -c start -w apple.html",
+      "evilportal -c start -w Better_Google_Mobile.html",
+      "ssid -a -n Linuxndroid",
+      "reboot",
+      "select -s",
+      "ls /"
+    ];
+
+    let selectedSuggestionIndex = -1;
+
+    function handleInputSuggestions() {
+      const inputVal = document.getElementById("commandInput").value.trim().toLowerCase();
+      const suggestionsBox = document.getElementById("suggestions");
+      
+      if (!inputVal) {
+        hideSuggestions();
+        return;
+      }
+
+      const filtered = commandList.filter(cmd => cmd.toLowerCase().startsWith(inputVal));
+      
+      if (filtered.length === 0) {
+        hideSuggestions();
+        return;
+      }
+
+      suggestionsBox.innerHTML = "";
+      selectedSuggestionIndex = -1;
+
+      filtered.forEach((cmd, idx) => {
+        const item = document.createElement("div");
+        item.className = "px-3 py-2 cursor-pointer text-xs font-mono flex items-center justify-between border-b border-slate-800/60 hover:bg-cyber-green/20 hover:text-cyber-green text-slate-200 transition-colors";
+        item.dataset.index = idx;
+        item.innerHTML = `
+          <span><strong class="text-cyber-green">${cmd.substring(0, inputVal.length)}</strong>${cmd.substring(inputVal.length)}</span>
+          <span class="text-[10px] text-slate-500 font-cyber">MATCH</span>
+        `;
+        item.onclick = () => {
+          selectCommand(cmd);
+          playCyberSound('click');
+        };
+        suggestionsBox.appendChild(item);
+      });
+
+      suggestionsBox.classList.remove("hidden");
+    }
+
+    function hideSuggestions() {
+      const suggestionsBox = document.getElementById("suggestions");
+      suggestionsBox.classList.add("hidden");
+      suggestionsBox.innerHTML = "";
+      selectedSuggestionIndex = -1;
+    }
+
+    function selectCommand(command) {
+      const input = document.getElementById("commandInput");
+      input.value = command;
+      hideSuggestions();
+      input.focus();
+    }
+
+    function handleKeyDown(event) {
+      const suggestionsBox = document.getElementById("suggestions");
+      const isVisible = !suggestionsBox.classList.contains("hidden");
+      const items = suggestionsBox.querySelectorAll("div");
+
+      if (event.key === "Enter") {
+        if (isVisible && selectedSuggestionIndex >= 0 && items[selectedSuggestionIndex]) {
+          event.preventDefault();
+          const selectedCmd = commandList.find(c => items[selectedSuggestionIndex].textContent.includes(c)) || items[selectedSuggestionIndex].textContent.trim().split(" ")[0];
+          selectCommand(selectedCmd);
+        } else {
+          sendCommand();
+        }
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        if (isVisible && items.length > 0) {
+          const targetIndex = selectedSuggestionIndex >= 0 ? selectedSuggestionIndex : 0;
+          const fullCmd = commandList.find(c => items[targetIndex].textContent.includes(c)) || items[targetIndex].textContent.trim().split(" ")[0];
+          selectCommand(fullCmd);
+        }
+      } else if (event.key === "ArrowDown" && isVisible) {
+        event.preventDefault();
+        selectedSuggestionIndex = (selectedSuggestionIndex + 1) % items.length;
+        updateSuggestionHighlight(items);
+      } else if (event.key === "ArrowUp" && isVisible) {
+        event.preventDefault();
+        selectedSuggestionIndex = (selectedSuggestionIndex - 1 + items.length) % items.length;
+        updateSuggestionHighlight(items);
+      } else if (event.key === "Escape") {
+        hideSuggestions();
+      } else {
+        playCyberSound('click');
+      }
+    }
+
+    function updateSuggestionHighlight(items) {
+      items.forEach((item, idx) => {
+        if (idx === selectedSuggestionIndex) {
+          item.classList.add("bg-cyber-green/30", "text-cyber-green", "border-cyber-green");
+          item.scrollIntoView({ block: "nearest" });
+        } else {
+          item.classList.remove("bg-cyber-green/30", "text-cyber-green", "border-cyber-green");
+        }
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#suggestions") && !e.target.closest("#commandInput")) {
+        hideSuggestions();
+      }
+    });
+
+    /* ===================================================================
+       4. WEB SERIAL API & COMMUNICATIONS LOGIC
+       =================================================================== */
+    let port = null;
+    let writer = null;
+    let reader = null;
+    let decoder = new TextDecoder();
+    let encoder = new TextEncoder();
+    let isConnected = false;
+    let isSimulator = false;
+
+    async function connectSerial() {
+      playCyberSound('click');
+
+      if (!('serial' in navigator)) {
+        showToast("Web Serial API unsupported in browser. Launching Simulator.", "error");
+        setTimeout(startSimulatorMode, 1200);
+        return;
+      }
+
+      const baudRate = parseInt(document.getElementById("baudSelect").value) || 115200;
+
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: baudRate });
+
+        writer = port.writable.getWriter();
+        reader = port.readable.getReader();
+
+        triggerConnectionSuccess("HARDWARE CONNECTED");
+        listenToSerial();
+
+      } catch (error) {
+        console.error("Connection error: ", error);
+        playCyberSound('error');
+        showToast("Connection failed: " + error.message, "error");
+      }
+    }
+
+    async function listenToSerial() {
+      try {
+        while (port && port.readable && isConnected) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          
+          blinkLED('rx-led');
+          const text = decoder.decode(value);
+          updateTerminal(text);
+        }
+      } catch (error) {
+        console.error("Serial read error: ", error);
+        handleDisconnect();
+      }
+    }
+
+    async function sendCommand() {
+      const input = document.getElementById("commandInput");
+      const command = input.value.trim();
+      if (!command) return;
+
+      playCyberSound('click');
+      blinkLED('tx-led');
+
+      updateTerminal(`\n> ${command}\n`);
+
+      if (isSimulator) {
+        simulateMarauderResponse(command);
+      } else if (writer && isConnected) {
+        try {
+          const data = encoder.encode(command + "\n");
+          await writer.write(data);
+        } catch (err) {
+          showToast("Write error: " + err.message, "error");
+        }
+      } else {
+        showToast("Device not connected!", "error");
+      }
+
+      input.value = "";
+      hideSuggestions();
+    }
+
+    function executeQuickCmd(cmd) {
+      document.getElementById("commandInput").value = cmd;
+      sendCommand();
+    }
+
+    /* ===================================================================
+       5. CONNECTION MODAL FADE ANIMATION
+       =================================================================== */
+    function triggerConnectionSuccess(statusMessage) {
+      isConnected = true;
+      isSimulator = false;
+
+      playCyberSound('connect');
+
+      const modalHeading = document.getElementById("modal-heading");
+      const modalSubtext = document.getElementById("modal-subtext");
+
+      // Flash neon green "DEVICE ONLINE" for 2 seconds
+      modalHeading.textContent = "DEVICE ONLINE";
+      modalHeading.className = "text-3xl md:text-5xl font-extrabold font-cyber tracking-wider text-cyber-green text-glow-green flash-online-text";
+      modalSubtext.textContent = statusMessage || "ESP32 MARAUDER SERIAL READY";
+
+      updateSystemStatusUI(true);
+      
+      // Flash for 2s, followed by 2s fade out transition
+      setTimeout(() => {
+        const modal = document.getElementById("connect-modal");
+        modal.classList.add("opacity-0", "pointer-events-none");
+
+        setTimeout(() => {
+          modal.style.display = "none";
+          updateTerminal("\n==========================================\n");
+          updateTerminal(" [+] ESP32 Marauder Web Terminal Online\n");
+          updateTerminal("==========================================\n\n");
+        }, 2000); // 2 second fade out duration
+      }, 2000); // 2 second flash online duration
+    }
+
+    function startSimulatorMode() {
+      isSimulator = true;
+      triggerConnectionSuccess("VIRTUAL MARAUDER SIMULATOR ACTIVE");
+    }
+
+    async function handleDisconnect() {
+      isConnected = false;
+      isSimulator = false;
+
+      if (reader) {
+        try { await reader.cancel(); } catch(e){}
+        reader = null;
+      }
+      if (writer) {
+        try { writer.releaseLock(); } catch(e){}
+        writer = null;
+      }
+      if (port) {
+        try { await port.close(); } catch(e){}
+        port = null;
+      }
+
+      updateSystemStatusUI(false);
+      showToast("Device Disconnected", "error");
+    }
+
+    function disconnectOrOpenModal() {
+      if (isConnected || isSimulator) {
+        handleDisconnect();
+        
+        const modal = document.getElementById("connect-modal");
+        const modalHeading = document.getElementById("modal-heading");
+        const modalSubtext = document.getElementById("modal-subtext");
+
+        modalHeading.textContent = "DEVICE OFFLINE";
+        modalHeading.className = "text-3xl md:text-5xl font-extrabold font-cyber tracking-wider text-cyber-red text-glow-red flash-offline-text";
+        modalSubtext.textContent = "ESP32 HARDWARE LINK NOT DETECTED";
+
+        modal.style.display = "flex";
+        setTimeout(() => {
+          modal.classList.remove("opacity-0", "pointer-events-none");
+        }, 10);
+      } else {
+        connectSerial();
+      }
+    }
+
+    function updateSystemStatusUI(online) {
+      const statusLED = document.getElementById("status-led");
+      const statusText = document.getElementById("status-text");
+      const toggleBtnText = document.getElementById("toggleConnBtnText");
+
+      if (online) {
+        statusLED.className = "w-2.5 h-2.5 rounded-full bg-cyber-green shadow-[0_0_8px_#00ff66]";
+        statusText.textContent = isSimulator ? "SIMULATOR" : "CONNECTED";
+        statusText.className = "text-cyber-green font-bold font-cyber uppercase tracking-wider text-[10px]";
+        toggleBtnText.textContent = "DISCONNECT";
+      } else {
+        statusLED.className = "w-2.5 h-2.5 rounded-full bg-cyber-red shadow-[0_0_8px_#ff0055]";
+        statusText.textContent = "DISCONNECTED";
+        statusText.className = "text-cyber-red font-bold font-cyber uppercase tracking-wider text-[10px]";
+        toggleBtnText.textContent = "CONNECT";
+      }
+    }
+
+    /* ===================================================================
+       6. TERMINAL LOG FORMATTER
+       =================================================================== */
+    function updateTerminal(text) {
+      const terminal = document.getElementById("terminal");
+      const autoScroll = document.getElementById("autoscroll-chk").checked;
+      const showTimestamps = document.getElementById("timestamps-chk").checked;
+
+      let processedText = text;
+
+      if (showTimestamps && text.trim().length > 0 && !text.startsWith("\n")) {
+        const timeStr = new Date().toLocaleTimeString();
+        processedText = `<span class="text-slate-500">[${timeStr}]</span> ${text}`;
+      }
+
+      processedText = processedText
+        .replace(/(> .*)/g, '<span class="text-cyber-cyan font-bold">$1</span>')
+        .replace(/(\[\+\][^\n]*)/g, '<span class="text-cyber-green font-bold">$1</span>')
+        .replace(/(\[-\][^\n]*)/g, '<span class="text-cyber-red font-bold">$1</span>')
+        .replace(/(\[\!\][^\n]*)/g, '<span class="text-cyber-yellow font-bold">$1</span>')
+        .replace(/(ERROR[^\n]*)/gi, '<span class="text-red-500 font-bold">$1</span>');
+
+      terminal.innerHTML += processedText;
+
+      if (autoScroll) {
+        terminal.scrollTop = terminal.scrollHeight;
+      }
+    }
+
+    function clearTerminal() {
+      playCyberSound('click');
+      document.getElementById("terminal").innerHTML = "Terminal cleared.\n\nmarauder# ";
+    }
+
+    function downloadTerminalLog() {
+      playCyberSound('click');
+      const text = document.getElementById("terminal").innerText;
+      const blob = new Blob([text], { type: "text/plain" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `marauder_output_${Date.now()}.txt`;
+      a.click();
+      showToast("Terminal output exported", "success");
+    }
+
+    function blinkLED(id) {
+      const led = document.getElementById(id);
+      if (!led) return;
+      led.classList.remove("bg-slate-700");
+      led.classList.add(id === 'rx-led' ? "bg-cyber-green" : "bg-cyber-cyan");
+      setTimeout(() => {
+        led.classList.remove("bg-cyber-green", "bg-cyber-cyan");
+        led.classList.add("bg-slate-700");
+      }, 80);
+    }
+
+    /* ===================================================================
+       7. INTERACTIVE SIMULATOR FALLBACK
+       =================================================================== */
+    function simulateMarauderResponse(cmd) {
+      setTimeout(() => {
+        blinkLED('rx-led');
+        const cleanCmd = cmd.toLowerCase().trim();
+
+        if (cleanCmd === "help") {
+          updateTerminal(
+`ESP32 Marauder Command Menu
+======================================
+scanap              - Scan for Access Points
+stopscan            - Stop scanning
+list -a             - List discovered APs
+select -a           - Select AP target
+save -a 0           - Save AP
+clearlist -a        - Clear AP list
+attack -t deauth    - Deauth Attack
+blespam -t all      - BLE Spam Flood
+evilportal -c start - Launch Evil Portal
+sniffraw            - Sniff raw traffic
+reboot              - Reboot Marauder
+ls /                - List SD files
+======================================\n`
+          );
+        } else if (cleanCmd === "scanap") {
+          updateTerminal("[+] Scanning Access Points...\n");
+          let count = 0;
+          const interval = setInterval(() => {
+            count++;
+            blinkLED('rx-led');
+            updateTerminal(`[+] Found AP #${count}: SSID="Target_AP_${Math.floor(Math.random()*900+100)}", Ch=${Math.floor(Math.random()*11+1)}, RSSI=-${Math.floor(Math.random()*40+40)}dBm\n`);
+            if (count >= 4) {
+              clearInterval(interval);
+              updateTerminal("[+] Scan complete. Found 4 APs.\n");
+            }
+          }, 500);
+        } else if (cleanCmd === "list -a") {
+          updateTerminal(
+`[+] Selected AP List:
+-----------------------------------------------------------
+[0] Target_AP_102 | MAC: 00:11:22:33:44:55 | Ch: 6  | -54dBm
+[1] Secure_WiFi   | MAC: AA:BB:CC:DD:EE:FF | Ch: 1  | -68dBm
+-----------------------------------------------------------\n`
+          );
+        } else if (cleanCmd.startsWith("attack -t deauth")) {
+          updateTerminal("[!] DEAUTH ATTACK STARTED: Sending deauth frames...\n");
+        } else if (cleanCmd.startsWith("blespam")) {
+          updateTerminal("[!] BLE SPAM ATTACK ACTIVE...\n");
+        } else if (cleanCmd.startsWith("evilportal")) {
+          updateTerminal("[+] Evil Portal active on 192.168.4.1\n");
+        } else if (cleanCmd === "stopscan") {
+          updateTerminal("[-] Scan stopped.\n");
+        } else if (cleanCmd === "reboot") {
+          updateTerminal("[!] Rebooting Marauder...\n");
+          setTimeout(() => {
+            updateTerminal("\nESP32 Marauder Ready.\nmarauder# ");
+          }, 1000);
+        } else {
+          updateTerminal(`Unknown command '${cmd}'. Type 'help' for menu.\n`);
+        }
+      }, 200);
+    }
+
+    /* ===================================================================
+       8. TOAST NOTIFICATIONS
+       =================================================================== */
+    function showToast(message, type = "info") {
+      const container = document.getElementById("toast-container");
+      const toast = document.createElement("div");
+      
+      const bgColor = type === "error" ? "bg-cyber-red/90 border-cyber-red text-white" : "bg-cyber-card/90 border-cyber-green text-cyber-green";
+      
+      toast.className = `pointer-events-auto px-4 py-2.5 rounded border ${bgColor} text-xs font-mono shadow-2xl flex items-center space-x-2 transition-all duration-300 opacity-0 transform translate-y-2`;
+      toast.innerHTML = `
+        <span class="font-cyber font-bold">[${type.toUpperCase()}]</span>
+        <span>${message}</span>
+      `;
+
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.classList.remove("opacity-0", "translate-y-2");
+      }, 10);
+
+      setTimeout(() => {
+        toast.classList.add("opacity-0", "translate-y-2");
+        setTimeout(() => toast.remove(), 300);
+      }, 3500);
+    }
+  </script>
+</body>
+</html>
